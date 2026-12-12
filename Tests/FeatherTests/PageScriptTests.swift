@@ -276,6 +276,19 @@ struct YouTubeAdScriptTests {
         page.eval("intervals.forEach(f => f()); player.classList.delete('ad-showing'); intervals.forEach(f => f());")
         #expect(page.eval("video.muted").toBool())
     }
+
+    @Test func unmutesReturnVideoIfYouTubeReMutesAfterAdEnds() {
+        let page = pageWithAd()
+        page.eval("player.unMuteCalls = 0; player.unMute = () => { player.unMuteCalls++; };")
+        #expect(page.eval("video.muted").toBool())
+        // Ad ends -> unmuted.
+        page.eval("player.classList.delete('ad-showing'); intervals.forEach(f => f());")
+        #expect(page.eval("video.muted").toBool() == false)
+        #expect(page.eval("player.unMuteCalls").toInt32() >= 1)
+        // YouTube swaps back to the main video and re-applies muted state on loadeddata/playing.
+        page.eval("video.muted = true; video.fire('playing');")
+        #expect(page.eval("video.muted").toBool() == false)
+    }
 }
 
 @MainActor
@@ -298,5 +311,235 @@ struct MemoryPreferenceTests {
         let keys = BrowserWindowController.memoryPreferences.map(\.0)
         #expect(!keys.contains("hiddenPageDOMTimerThrottlingAutoIncreases"))
         #expect(keys.contains("hiddenPageDOMTimerThrottlingEnabled"))
+    }
+
+    /// Blocking invisible media autoplay stalls mobile ad players (e.g., Twitch) that start an
+    /// ad on a hidden `<video>` element before revealing it.
+    @Test func ecoModeDoesNotBlockInvisibleMediaAutoplay() {
+        let keys = BrowserWindowController.ecoMemoryPreferences.map(\.0)
+        #expect(!keys.contains("invisibleMediaAutoplayNotPermitted"))
+    }
+}
+
+@MainActor
+struct PiPSubtitlesTests {
+    private let captionDOMSetup = #"""
+    class VTTCue {
+      constructor(startTime, endTime, text) { this.startTime = startTime; this.endTime = endTime; this.text = text; }
+    }
+    var captionText = '';
+    var captionContainer = {
+      querySelectorAll(sel) {
+        if (!captionText) return [];
+        if (sel === '.caption-visual-line') {
+          return captionText.split('\n').map(line => ({
+            querySelectorAll: () => [{ textContent: line }]
+          }));
+        }
+        return [{ textContent: captionText }];
+      },
+      get textContent() { return captionText; }
+    };
+    video.textTracks = [];
+    video.addTextTrack = function (kind, label, language) {
+      const track = {
+        kind, label, language, mode: 'disabled', cues: [],
+        addCue(c) { this.cues.push(c); },
+        removeCue(c) { this.cues = this.cues.filter(x => x !== c); }
+      };
+      this.textTracks.push(track);
+      return track;
+    };
+    const origQS = document.querySelector.bind(document);
+    document.querySelector = function (sel) {
+      if (sel === '.ytp-caption-window-container' || sel === '.caption-window') return captionContainer;
+      return origQS(sel);
+    };
+    """#
+
+    @Test func mirrorsYouTubeCaptionsIntoNativeVTTCueInPiP() {
+        let page = FakePage(captionDOMSetup)
+        _ = page.eval(MediaScripts.pipKeeper)
+        _ = page.eval("captionText = 'Hello world\\nLine two'; video.currentTime = 12; video.webkitSetPresentationMode('picture-in-picture');")
+        page.settle()
+        #expect(page.eval("video.textTracks.length").toInt32() == 1)
+        #expect(page.eval("video.textTracks[0].mode").toString() == "showing")
+        #expect(page.eval("video.textTracks[0].cues.length").toInt32() == 1)
+        #expect(page.eval("video.textTracks[0].cues[0].text").toString() == "Hello world\nLine two")
+
+        // Updating captions replaces the cue; clearing removes it.
+        _ = page.eval("captionText = 'Next line'; intervals.forEach(f => f());")
+        #expect(page.eval("video.textTracks[0].cues[0].text").toString() == "Next line")
+        _ = page.eval("captionText = ''; intervals.forEach(f => f());")
+        #expect(page.eval("video.textTracks[0].cues.length").toInt32() == 0)
+
+        // Exiting PiP disables the track so YouTube doesn't double-render inline captions.
+        _ = page.eval("captionText = 'After'; intervals.forEach(f => f()); video.webkitSetPresentationMode('inline');")
+        page.settle()
+        #expect(page.eval("video.textTracks[0].mode").toString() == "disabled")
+        #expect(page.eval("video.textTracks[0].cues.length").toInt32() == 0)
+    }
+
+    @Test func postsEnteredEventOnPiPStart() {
+        let page = FakePage(captionDOMSetup)
+        _ = page.eval(MediaScripts.pipKeeper)
+        _ = page.eval("messages = []; video.webkitSetPresentationMode('picture-in-picture');")
+        page.settle()
+        let nonDebug = (page.eval("messages.filter(m => !m.startsWith('debug'))").toArray() as? [String]) ?? []
+        #expect(nonDebug == ["entered"])
+    }
+
+    @Test func skipsCaptionMirroringOutsideYouTube() {
+        let page = FakePage("location.hostname = 'vimeo.com';\n" + captionDOMSetup)
+        _ = page.eval(MediaScripts.pipKeeper)
+        _ = page.eval("captionText = 'Hello'; video.webkitSetPresentationMode('picture-in-picture');")
+        page.settle()
+        #expect(page.eval("video.textTracks.length").toInt32() == 0)
+    }
+}
+
+@MainActor
+struct EcoDietScriptTests {
+    private func mobileYouTubePage(_ extra: String = "") -> FakePage {
+        let setup = #"""
+        location.hostname = 'm.youtube.com';
+        video.volume = 1;
+        video.muted = false;
+        var storage = {};
+        var localStorage = {
+          getItem: k => (k in storage ? storage[k] : null),
+          setItem: (k, v) => { storage[k] = String(v); }
+        };
+        var elementsById = {};
+        var pruned = [];
+        var playerHost = {
+          style: {},
+          children: [],
+          appendChild(el) { el.parentElement = this; this.children.push(el); if (el.id) elementsById[el.id] = el; }
+        };
+        document.readyState = 'complete';
+        document.getElementById = id => elementsById[id] || null;
+        document.createElement = tag => {
+          const el = {
+            tagName: tag.toUpperCase(),
+            listeners: {},
+            children: [],
+            style: {},
+            attrs: {},
+            setAttribute(k, v) { this.attrs[k] = v; },
+            addEventListener(t, fn) { (this.listeners[t] ||= []).push(fn); },
+            fire(t, ev = {}) { (this.listeners[t] || []).forEach(fn => fn(ev)); },
+            appendChild(c) { c.parentElement = this; this.children.push(c); if (c.id) elementsById[c.id] = c; }
+          };
+          return el;
+        };
+        document.head = { appendChild(el) { if (el.id) elementsById[el.id] = el; } };
+        const origQS = document.querySelector.bind(document);
+        document.querySelector = sel => {
+          if (sel === '#movie_player') return playerHost;
+          return origQS(sel);
+        };
+        document.querySelectorAll = sel => {
+          if (sel === 'video') return [video];
+          if (sel.includes('ytm-comment-section-renderer')) return [{ remove() { pruned.push('bloat'); } }];
+          return [];
+        };
+        """#
+        return FakePage(setup + "\n" + extra)
+    }
+
+    @Test func injectsVolumeControlOnMobileYouTubeAndSyncsVideo() {
+        let page = mobileYouTubePage()
+        _ = page.eval(LiteVideo.ecoDietScript)
+        #expect(page.eval("!!document.getElementById('feather-ytm-volume')").toBool() == true)
+        #expect(page.eval("!!document.getElementById('feather-ytm-mute')").toBool() == true)
+        #expect(page.eval("!!document.getElementById('feather-ytm-slider')").toBool() == true)
+        #expect(page.eval("pruned.length").toInt32() == 1)
+
+        // Clicking mute toggles video.muted and persists to localStorage.
+        _ = page.eval("document.getElementById('feather-ytm-mute').fire('click', { stopPropagation() {} });")
+        #expect(page.eval("video.muted").toBool() == true)
+        #expect(page.eval("storage['feather.ytm.muted']").toString() == "1")
+
+        // Dragging slider sets video.volume, unmutes, and persists.
+        _ = page.eval("const s = document.getElementById('feather-ytm-slider'); s.value = '0.4'; s.fire('input', { stopPropagation() {} });")
+        #expect(abs(page.eval("video.volume").toDouble() - 0.4) < 0.001)
+        #expect(page.eval("video.muted").toBool() == false)
+        #expect(page.eval("storage['feather.ytm.volume']").toString() == "0.4")
+    }
+
+    @Test func doesNotInjectMobileVolumeOnDesktopYouTube() {
+        let page = mobileYouTubePage("location.hostname = 'www.youtube.com';")
+        _ = page.eval(LiteVideo.ecoDietScript)
+        #expect(page.eval("!!document.getElementById('feather-ytm-volume')").toBool() == false)
+    }
+
+    @Test func preservesAbsolutePositionOnMobileYouTubePlayer() {
+        // m.youtube.com styles #movie_player as position: absolute via CSS (inline style is empty).
+        // Overwriting it with inline position: relative collapses the player to 0px (black screen).
+        let page = mobileYouTubePage("var getComputedStyle = () => ({ position: 'absolute' });")
+        _ = page.eval(LiteVideo.ecoDietScript)
+        #expect(page.eval("!!document.getElementById('feather-ytm-volume')").toBool() == true)
+        #expect(page.eval("playerHost.style.position === undefined").toBool() == true)
+
+        // Only a genuinely static container gets promoted to relative.
+        let staticPage = mobileYouTubePage("var getComputedStyle = () => ({ position: 'static' });")
+        _ = staticPage.eval(LiteVideo.ecoDietScript)
+        #expect(staticPage.eval("playerHost.style.position").toString() == "relative")
+    }
+
+    @Test func doesNotHookMediaSourceOnTwitch() {
+        let page = FakePage(#"""
+            location.hostname = 'm.twitch.tv';
+            document.readyState = 'complete';
+            document.getElementById = () => null;
+            document.createElement = () => ({ style: {} });
+            var origAdd = function () { return {}; };
+            var MediaSource = function () {};
+            MediaSource.prototype.addSourceBuffer = origAdd;
+            """#)
+        _ = page.eval(LiteVideo.ecoDietScript)
+        #expect(page.eval("MediaSource.prototype.addSourceBuffer === origAdd").toBool() == true)
+    }
+}
+
+@MainActor
+struct PlaybackSpeedScriptTests {
+    @Test func probeReadsAndScriptUpdatesPlaybackRate() throws {
+        let page = FakePage("video.playbackRate = 1.25; video.textTracks = []; var navigator = { userAgent: 'UA' }; var performance = { getEntriesByType: () => [] }; document.title = 'T'; document.contains = () => true;")
+        let probed = try #require(page.run(MediaScripts.videoProbe))
+        #expect(probed.contains("\"playbackRate\":1.25"))
+        let res = page.run("const rate = 1.75;\n" + MediaScripts.setPlaybackRate)
+        #expect(res == "ok")
+        #expect(page.eval("video.playbackRate").toDouble() == 1.75)
+    }
+}
+
+struct LiteVideoTimestampTests {
+    private func makeWatchURL(host: String, query: [URLQueryItem]) -> URL {
+        var c = URLComponents()
+        c.scheme = "https"
+        c.host = host
+        c.path = "/watch"
+        c.queryItems = query
+        return c.url!
+    }
+
+    @Test func withTimestampAppliesAndReplacesOnYouTube() {
+        let mobile = makeWatchURL(host: "m.youtube.com", query: [.init(name: "v", value: "abc123XYZ00"), .init(name: "app", value: "m")])
+        let stamped = LiteVideo.withTimestamp(145, appliedTo: mobile)
+        #expect(stamped.absoluteString.contains("t=145s"))
+
+        let withOld = makeWatchURL(host: "www.youtube.com", query: [
+            .init(name: "v", value: "abc123XYZ00"), .init(name: "start", value: "10"), .init(name: "t", value: "20s")
+        ])
+        let replaced = LiteVideo.withTimestamp(300, appliedTo: withOld)
+        #expect(replaced.absoluteString.contains("t=300s"))
+        #expect(!replaced.absoluteString.contains("start=10"))
+        #expect(!replaced.absoluteString.contains("t=20s"))
+
+        #expect(LiteVideo.withTimestamp(0, appliedTo: mobile) == mobile)
+        let other = makeWatchURL(host: "example.com", query: [.init(name: "v", value: "123")])
+        #expect(LiteVideo.withTimestamp(90, appliedTo: other) == other)
     }
 }

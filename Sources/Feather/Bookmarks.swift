@@ -349,6 +349,161 @@ final class Bookmarks {
         NotificationCenter.default.post(name: Self.changed, object: nil)
     }
 
+    // MARK: Bookmark Manager helpers
+
+    struct FlattenedEntry: Equatable {
+        let path: IndexPath
+        let bookmark: Bookmark
+        let folderPath: String
+    }
+
+    /// Every bookmark in the tree with its exact `IndexPath` and human-readable folder path.
+    func allBookmarkEntries() -> [FlattenedEntry] {
+        var out: [FlattenedEntry] = []
+        Self.collectEntries(from: items, prefix: [], folders: [], into: &out)
+        return out
+    }
+
+    private static func collectEntries(from nodes: [BookmarkNode], prefix: [Int], folders: [String],
+                                       into out: inout [FlattenedEntry]) {
+        for (i, node) in nodes.enumerated() {
+            let path = prefix + [i]
+            switch node {
+            case .bookmark(let bookmark):
+                let label = folders.isEmpty ? "Bookmarks Bar" : folders.joined(separator: " / ")
+                out.append(FlattenedEntry(path: IndexPath(indexes: path), bookmark: bookmark, folderPath: label))
+            case .folder(let folder):
+                collectEntries(from: folder.children, prefix: path, folders: folders + [folder.title], into: &out)
+            }
+        }
+    }
+
+    /// Every folder in the tree, depth-first, with its `IndexPath` and display label.
+    func allFolderPaths() -> [(path: IndexPath, name: String)] {
+        var out: [(IndexPath, String)] = [(IndexPath(), "Bookmarks Bar")]
+        Self.collectFolders(from: items, prefix: [], names: [], into: &out)
+        return out
+    }
+
+    private static func collectFolders(from nodes: [BookmarkNode], prefix: [Int], names: [String],
+                                       into out: inout [(IndexPath, String)]) {
+        for (i, node) in nodes.enumerated() {
+            guard case .folder(let folder) = node else { continue }
+            let path = prefix + [i]
+            let nextNames = names + [folder.title]
+            out.append((IndexPath(indexes: path), nextNames.joined(separator: " / ")))
+            collectFolders(from: folder.children, prefix: path, names: nextNames, into: &out)
+        }
+    }
+
+    /// Updates both title and URL of the bookmark at `path`. Returns true on success.
+    @discardableResult
+    func updateBookmark(at path: IndexPath, title: String, url: URL) -> Bool {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let indexes = path.map { $0 }
+        guard !indexes.isEmpty, case .bookmark = node(at: path),
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return false }
+        let finalTitle = cleanTitle.isEmpty ? (url.host ?? url.absoluteString) : cleanTitle
+        mutateNode(at: indexes) { _ in
+            .bookmark(Bookmark(title: finalTitle, url: url))
+        }
+        save()
+        return true
+    }
+
+    /// Returns the `IndexPath`s of duplicate bookmarks (same normalized URL, keeping the first occurrence).
+    func duplicateBookmarkPaths() -> [IndexPath] {
+        var seen = Set<String>()
+        var dupes: [IndexPath] = []
+        for entry in allBookmarkEntries() {
+            let key = Self.normalizedURLKey(entry.bookmark.url)
+            if !seen.insert(key).inserted {
+                dupes.append(entry.path)
+            }
+        }
+        return dupes
+    }
+
+    private static func normalizedURLKey(_ url: URL) -> String {
+        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url.absoluteString.lowercased()
+        }
+        comps.scheme = comps.scheme?.lowercased()
+        comps.host = comps.host?.lowercased()
+        if comps.path == "/" { comps.path = "" }
+        return comps.string ?? url.absoluteString
+    }
+
+    /// Removes all duplicate bookmarks (keeping the first copy of each URL) and returns how many were removed.
+    @discardableResult
+    func removeDuplicates() -> Int {
+        removeNodes(at: duplicateBookmarkPaths())
+    }
+
+    /// Removes multiple nodes safely by deleting in reverse index order. Returns how many were removed.
+    @discardableResult
+    func removeNodes(at paths: [IndexPath]) -> Int {
+        let sorted = Array(Set(paths)).sorted { lhs, rhs in
+            let l = lhs.map { $0 }, r = rhs.map { $0 }
+            return !l.lexicographicallyPrecedes(r)
+        }
+        var removed = 0
+        for path in sorted {
+            let indexes = path.map { $0 }
+            guard !indexes.isEmpty else { continue }
+            var didRemove = false
+            withParentArray(&items, path: indexes) { children in
+                let i = indexes.last!
+                guard children.indices.contains(i) else { return }
+                children.remove(at: i)
+                didRemove = true
+            }
+            if didRemove { removed += 1 }
+        }
+        if removed > 0 { save() }
+        return removed
+    }
+
+    /// Moves multiple nodes into `folderPath` (empty `IndexPath()` = root Bookmarks Bar).
+    /// Returns how many nodes were moved.
+    @discardableResult
+    func moveNodes(at paths: [IndexPath], into folderPath: IndexPath) -> Int {
+        var target = folderPath.map { $0 }
+        guard target.isEmpty || parentArrayExists(target) else { return 0 }
+        let sortedDesc = Array(Set(paths)).sorted { lhs, rhs in
+            let l = lhs.map { $0 }, r = rhs.map { $0 }
+            return !l.lexicographicallyPrecedes(r)
+        }
+        var extracted: [BookmarkNode] = []
+        for path in sortedDesc {
+            let f = path.map { $0 }
+            guard !f.isEmpty, !target.starts(with: f), node(at: path) != nil else { continue }
+            var removed: BookmarkNode?
+            withParentArray(&items, path: f) { children in
+                guard children.indices.contains(f.last!) else { return }
+                removed = children.remove(at: f.last!)
+            }
+            guard let node = removed else { continue }
+            extracted.append(node)
+            // Adjust target folder path if the removal shifted one of its ancestor indices.
+            let fp = Array(f.dropLast())
+            if target.starts(with: fp), target.count > fp.count, target[fp.count] > f.last! {
+                target[fp.count] -= 1
+            }
+        }
+        guard !extracted.isEmpty else { return 0 }
+        let ordered = extracted.reversed()
+        if target.isEmpty {
+            items.append(contentsOf: ordered)
+        } else {
+            withParentArray(&items, path: target + [0]) { children in
+                children.append(contentsOf: ordered)
+            }
+        }
+        save()
+        return extracted.count
+    }
+
     // MARK: Import / export
 
     /// Adds every http(s) link from a bookmarks HTML file, preserving <H3> folder

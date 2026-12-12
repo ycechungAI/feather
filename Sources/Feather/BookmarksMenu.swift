@@ -15,6 +15,13 @@ final class BookmarksMenu: NSObject, NSMenuDelegate {
             keyEquivalent: "d")
         menu.addItem(bookmarkThisPage)
 
+        let manageBookmarks = NSMenuItem(
+            title: "Manage Bookmarks…",
+            action: #selector(AppDelegate.showBookmarkManager(_:)),
+            keyEquivalent: "b")
+        manageBookmarks.keyEquivalentModifierMask = [.command, .option]
+        menu.addItem(manageBookmarks)
+
         let items = Bookmarks.shared.items
         if !items.isEmpty {
             menu.addItem(.separator())

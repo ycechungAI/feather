@@ -41,7 +41,10 @@ struct ShieldsAllowlistTests {
     /// WebKit rejects the whole list if one rule is invalid, which would silently keep old rules.
     @Test @MainActor func rulesCompile() async throws {
         let json = Shields.rulesJSON(domains: Blocklist.domains)
-        let store = WKContentRuleListStore.default()!
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("feather-rules-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try #require(WKContentRuleListStore(url: dir))
         let list = try await store.compileContentRuleList(forIdentifier: "feather-test", encodedContentRuleList: json)
         #expect(list != nil)
         try? await store.removeContentRuleList(forIdentifier: "feather-test")

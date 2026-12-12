@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.3 (2026-12-12)
+Video & Picture in Picture polish, Bookmark Manager, and `BrowserWindowController` modularization.
+
+### Added
+- **YouTube subtitles in Picture in Picture:** mirrors active YouTube captions into a native `VTTCue` `TextTrack` while in PiP so macOS displays subtitles inside the floating window (and clears/disables the track when leaving PiP to prevent duplicate inline captions).
+- **Volume control on mobile YouTube in Eco Mode:** injects a mute button and volume slider into the `m.youtube.com` player bar, synced two-way with `<video>` and persisted across videos.
+- **Playback speed control:** `0.5×`–`2.5×` speed menu in the Video toolbar group (`speedometer` button) and **View ▸ Playback Speed**, working across desktop, mobile YouTube, and embedded iframe players.
+- **Active PiP button state:** highlights the toolbar PiP button and swaps to `pip.exit` while a video in the current tab is floating in PiP.
+- **Bookmark Manager window (Bookmarks ▸ Manage Bookmarks…, ⌥⌘B):** live search, folder filter, title/URL editing, bulk move to folder, bulk delete, new folder creation, and one-click duplicate cleanup.
+- **Expanded test suite (228 tests):** added JavaScriptCore and unit tests for YouTube PiP caption mirroring, mobile YouTube volume controls, playback speed, Eco timestamp preservation, Twitch Eco Mode, YouTube post-ad unmuting, and Bookmark Manager helpers.
+
+### Changed
+- **Preserve YouTube playback timestamp when toggling Eco Mode:** reads `video.currentTime` before switching between desktop and mobile YouTube (or bypassing Eco) and appends `t=<seconds>s` so playback resumes where you left off.
+- **Modularized `BrowserWindowController`:** split Eco Memory, Media/PiP, and Toolbar logic into focused extensions (`BrowserWindowController+EcoMemory.swift`, `+Media.swift`, `+Toolbar.swift`).
+
+### Fixed
+- **Eco Mode YouTube black screen:** `ensureMobileVolumeControl()` now checks `getComputedStyle(hostEl).position` instead of inline style so it never overwrites `#movie_player`'s CSS `position: absolute`.
+- **Eco Mode Twitch ad stalls:** removed `invisibleMediaAutoplayNotPermitted` from Eco Mode preferences and scoped MSE `SourceBuffer` eviction to YouTube so Twitch ad transitions start immediately.
+- **YouTube return video staying muted after ads:** calls `player.unMute?.()` and re-applies unmute during a short post-ad window if YouTube restores its stale muted state on source swap (cancelled immediately on any user click or key press).
+- **`ShieldsAllowlistTests.rulesCompile()` sandbox isolation:** uses a temporary `WKContentRuleListStore` directory instead of writing to the shared user WebKit store.
+
 ## 0.2.2 (2026-11-23)
 Eco Memory Mode and WebKit memory/CPU overhead fixes (see [docs/RELEASE-0.2.2.md](docs/RELEASE-0.2.2.md) for full release notes).
 

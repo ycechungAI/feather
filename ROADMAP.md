@@ -1,9 +1,27 @@
 # Feather Roadmap
 
-Current version: **0.2.0** (released 2026-11-01). Version **0.4** is the last planned release for now.
+Current version: **0.2.3** (in progress). Version **0.4** is the last planned release for now.
 
 Feather's goals don't change from version to version: very little memory and battery use, especially for
 video; safety on by default; and web standards kept current by the WebKit engine built into macOS.
+
+---
+
+## v0.2.3 (current)
+- **YouTube subtitles in PiP mode:** mirrors active YouTube captions into a native `VTTCue` `TextTrack` while in PiP.
+- **Volume control on mobile YouTube in Eco Mode:** mute button and volume slider injected into `m.youtube.com`, persisted across videos.
+- **Preserve playback timestamp on Eco Mode toggle/bypass:** resumes YouTube videos at the current second when switching between desktop and mobile.
+- **Active PiP button state:** highlights the toolbar PiP button and swaps to `pip.exit` while PiP is active.
+- **Playback speed control:** 0.5×–2.5× speed menu in the Video toolbar group and View menu.
+- **Bookmark Manager window (⌥⌘B):** search, edit titles/URLs, bulk-move across folders, and clean up duplicates.
+- **Modularized `BrowserWindowController`:** split Eco Memory, Media/PiP, and Toolbar into focused extensions.
+- **Expanded test suite:** JavaScriptCore and unit tests for PiP subtitles, mobile YouTube volume, playback speed, Eco timestamps, and Bookmark Manager helpers.
+
+## v0.2.4 (planned — Eco Memory polish)
+- **Per-tab Memory popover from the memory pill:** list awake tabs sorted by RAM with one-click Sleep and Trim Cache.
+- **Manual "Sleep Tab" & sleeping tab indicator:** right-click Sleep Tab action and subtle dimming for sleeping tabs.
+- **Configurable Eco Mode settings:** expose the 500 MB threshold, 30 s Eco sleep timer, and Eco allowlist in Settings (⌘,).
+- **Remember Eco per-tab bypass across reloads:** keep per-tab desktop bypass active on reload with a subtle indicator on the Eco icon.
 
 ---
 

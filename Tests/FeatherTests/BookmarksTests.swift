@@ -401,4 +401,46 @@ struct BookmarksTests {
         #expect(b2.flattenedBookmarks.map { $0.title } == ["A", "C"])
         #expect(b2.items.first?.folder?.title == "Dev")
     }
+
+    // MARK: - Bookmark Manager helpers
+
+    @Test func testUpdateBookmarkEditsTitleAndURL() {
+        let b = makeBookmarks()
+        b.add(title: "Old", url: url("https://old.example.com"))
+        let ok = b.updateBookmark(at: IndexPath(index: 0), title: "New", url: url("https://new.example.com/path"))
+        #expect(ok)
+        #expect(b.items.first?.bookmark?.title == "New")
+        #expect(b.items.first?.bookmark?.url == url("https://new.example.com/path"))
+        // Rejects non-http(s) URLs.
+        #expect(!b.updateBookmark(at: IndexPath(index: 0), title: "Bad", url: url("javascript:alert(1)")))
+    }
+
+    @Test func testDuplicateDetectionAndRemoval() {
+        let b = makeBookmarks()
+        b.add(title: "First", url: url("https://Example.com/"))
+        let fi = b.addFolder(title: "Dupes")
+        b.insertNode(.bookmark(Bookmark(title: "Second", url: url("https://example.com"))), at: IndexPath(indexes: [fi, 0]))
+        b.insertNode(.bookmark(Bookmark(title: "Unique", url: url("https://other.com"))), at: IndexPath(indexes: [fi, 1]))
+
+        #expect(b.duplicateBookmarkPaths() == [IndexPath(indexes: [fi, 0])])
+        #expect(b.removeDuplicates() == 1)
+        #expect(b.flattenedBookmarks.map(\.title) == ["First", "Unique"])
+    }
+
+    @Test func testBulkMoveAndBulkRemove() {
+        let b = makeBookmarks()
+        b.add(title: "A", url: url("https://a.com"))
+        b.add(title: "B", url: url("https://b.com"))
+        b.add(title: "C", url: url("https://c.com"))
+        let fi = b.addFolder(title: "Target")
+
+        let moved = b.moveNodes(at: [IndexPath(index: 0), IndexPath(index: 2)], into: IndexPath(index: fi))
+        #expect(moved == 2)
+        #expect(b.items.map(\.title) == ["B", "Target"])
+        #expect(b.items[1].folder?.children.map(\.title) == ["A", "C"])
+
+        let removed = b.removeNodes(at: [IndexPath(indexes: [1, 0]), IndexPath(indexes: [1, 1])])
+        #expect(removed == 2)
+        #expect(b.items[1].folder?.children.isEmpty == true)
+    }
 }

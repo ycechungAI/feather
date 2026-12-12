@@ -69,15 +69,39 @@ enum Blocklist {
         ytd-rich-item-renderer:has(ytd-ad-slot-renderer) { display: none !important; }`;
       (document.head || document.documentElement).appendChild(style);
 
-      let watched = null, mutedByUs = false;
+      let watched = null, mutedByUs = false, restoreUnmuteUntil = 0, boundVideo = null;
+      const clearRestore = () => { restoreUnmuteUntil = 0; };
+      document.addEventListener('pointerdown', clearRestore, true);
+      document.addEventListener('keydown', clearRestore, true);
+
+      const unmute = (player, video) => {
+        video.muted = false;
+        try { player.unMute?.(); } catch (e) {}
+      };
+
       const check = () => {
         const player = watched;
         const video = player && player.querySelector('video');
         if (!video) return;
+        if (video !== boundVideo) {
+          boundVideo = video;
+          for (const ev of ['loadeddata', 'playing', 'volumechange']) {
+            video.addEventListener?.(ev, () => {
+              if (Date.now() < restoreUnmuteUntil && watched && !watched.classList.contains('ad-showing') && video.muted) {
+                unmute(watched, video);
+              }
+            });
+          }
+        }
         if (player.classList.contains('ad-showing')) {
+          restoreUnmuteUntil = 0;
           if (!video.muted) { video.muted = true; mutedByUs = true; }
         } else if (mutedByUs) {
-          video.muted = false; mutedByUs = false;
+          mutedByUs = false;
+          restoreUnmuteUntil = Date.now() + 3000;
+          unmute(player, video);
+        } else if (Date.now() < restoreUnmuteUntil && video.muted) {
+          unmute(player, video);
         }
       };
       const observer = new MutationObserver(check);

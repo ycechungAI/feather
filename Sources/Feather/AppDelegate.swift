@@ -133,6 +133,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         HistoryWindowController.shared.show()
     }
 
+    @objc func showBookmarkManager(_ sender: Any?) {
+        BookmarkManagerWindowController.shared.show()
+    }
+
     @objc func clearHistory(_ sender: Any?) {
         HistoryWindowController.presentClearDialog(on: NSApp.keyWindow)
     }

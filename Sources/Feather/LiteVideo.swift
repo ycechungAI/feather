@@ -136,6 +136,17 @@ enum LiteVideo {
         return nil
     }
 
+    /// Applies a playback timestamp (`t=<seconds>s`) to a YouTube video URL so switching between
+    /// desktop and mobile Eco Mode preserves the user's current position.
+    static func withTimestamp(_ seconds: Int, appliedTo url: URL) -> URL {
+        guard seconds > 0, videoID(for: url) != nil,
+              var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        var items = (comps.queryItems ?? []).filter { $0.name != "t" && $0.name != "start" }
+        items.append(URLQueryItem(name: "t", value: "\(seconds)s"))
+        comps.queryItems = items
+        return comps.url ?? url
+    }
+
     /// Builds a candidate `m.<domain>` URL for any general website (skipping local/IP/mobile hosts).
     static func candidateMobileURL(for url: URL) -> URL? {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
@@ -209,19 +220,23 @@ enum LiteVideo {
     /// 1. Tracks MSE SourceBuffers and periodically evicts already-played video/audio chunks
     ///    older than 10 s behind currentTime so long videos/streams don't balloon in RAM.
     /// 2. Hides and prunes heavy below-the-fold feeds, comments, shorts shelves, and ambient blur.
+    /// 3. Restores a mute button + volume slider on `m.youtube.com` (which iOS-mode YouTube omits).
     static let ecoDietScript = #"""
     (() => {
       const host = location.hostname.toLowerCase();
       const isYT = /(^|\.)youtube\.com$/.test(host);
+      const isMobileYT = host === 'm.youtube.com';
       const isTW = /(^|\.)twitch\.tv$/.test(host);
       if (!isYT && !isTW) return;
       const key = Symbol.for('feather.ecoDiet');
       if (window[key]) return;
       Object.defineProperty(window, key, { value: true });
 
-      // 1. Track MSE SourceBuffers and evict played chunks > 10 s behind playback.
+      // 1. On YouTube, track MSE SourceBuffers and evict played chunks > 10 s behind playback.
+      //    Skipped on Twitch because its live player manages its own rolling buffer and calling
+      //    sb.remove() outside its queue races with SSAI ad discontinuity transitions.
       const buffers = new Set();
-      if (typeof MediaSource !== 'undefined' && MediaSource.prototype?.addSourceBuffer) {
+      if (isYT && typeof MediaSource !== 'undefined' && MediaSource.prototype?.addSourceBuffer) {
         const origAdd = MediaSource.prototype.addSourceBuffer;
         MediaSource.prototype.addSourceBuffer = function (...args) {
           const sb = origAdd.apply(this, args);
@@ -244,7 +259,11 @@ enum LiteVideo {
               }
             }
           }
-          // Live HLS streams fetch a segment every ~2 s; clear accumulated resource timing entries.
+          try { performance.clearResourceTimings?.(); } catch (e) {}
+        }, 5000);
+      } else if (isTW) {
+        // Live HLS streams fetch a segment every ~2 s; clear accumulated resource timing entries.
+        setInterval(() => {
           try { performance.clearResourceTimings?.(); } catch (e) {}
         }, 5000);
       }
@@ -259,13 +278,170 @@ enum LiteVideo {
         '[data-test-selector="open-in-app-banner"]',
         '.extension-container'
       ].join(', ');
+
+      const volumeCSS = isMobileYT ? `
+        #feather-ytm-volume {
+          position: absolute;
+          right: 12px;
+          bottom: 48px;
+          z-index: 2147483647;
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          padding: 4px 10px 4px 8px;
+          border-radius: 999px;
+          background: rgba(15, 15, 15, 0.78);
+          color: #fff;
+          opacity: 0.65;
+          transition: opacity 0.15s ease;
+          pointer-events: auto;
+        }
+        #feather-ytm-volume:hover, #feather-ytm-volume:focus-within { opacity: 1; }
+        #feather-ytm-mute {
+          all: unset;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 22px;
+          height: 22px;
+          cursor: pointer;
+          color: #fff;
+        }
+        #feather-ytm-slider {
+          width: 72px;
+          height: 4px;
+          margin: 0;
+          accent-color: #fff;
+          cursor: pointer;
+        }
+      ` : '';
+
       const injectCSS = () => {
         if (document.getElementById('feather-eco-diet')) return;
         const style = document.createElement('style');
         style.id = 'feather-eco-diet';
-        style.textContent = hideSelectors + ' { display: none !important; }';
+        style.textContent = hideSelectors + ' { display: none !important; }\n' + volumeCSS;
         (document.head || document.documentElement).appendChild(style);
       };
+
+      // 3. Mobile YouTube volume button + slider (omitted by m.youtube.com under Mobile Safari UA).
+      const VOL_KEY = 'feather.ytm.volume';
+      const MUTE_KEY = 'feather.ytm.muted';
+      let boundVideo = null;
+
+      const volumeSVG = (muted, vol) => {
+        if (muted || vol <= 0) {
+          return '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/></svg>';
+        }
+        if (vol < 0.5) {
+          return '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M7 9v6h4l5 5V4l-5 5H7zm11.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z"/></svg>';
+        }
+        return '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>';
+      };
+
+      const ensureMobileVolumeControl = () => {
+        if (!isMobileYT) return;
+        const video = document.querySelector('video');
+        if (!video) return;
+        const hostEl = document.querySelector('#movie_player')
+          || document.querySelector('.player-container')
+          || document.querySelector('#player')
+          || video.parentElement;
+        if (!hostEl) return;
+
+        let box = document.getElementById('feather-ytm-volume');
+        if (!box) {
+          box = document.createElement('div');
+          box.id = 'feather-ytm-volume';
+          const stop = e => { e.stopPropagation?.(); };
+          for (const ev of ['click', 'mousedown', 'pointerdown', 'touchstart']) {
+            box.addEventListener?.(ev, stop);
+          }
+
+          const muteBtn = document.createElement('button');
+          muteBtn.id = 'feather-ytm-mute';
+          muteBtn.type = 'button';
+          muteBtn.title = 'Mute / Unmute';
+          muteBtn.setAttribute?.('aria-label', 'Mute');
+
+          const slider = document.createElement('input');
+          slider.id = 'feather-ytm-slider';
+          slider.type = 'range';
+          slider.min = '0';
+          slider.max = '1';
+          slider.step = '0.02';
+          slider.setAttribute?.('aria-label', 'Volume');
+
+          const syncUI = v => {
+            if (!v) return;
+            const muted = !!v.muted || v.volume === 0;
+            const vol = isFinite(v.volume) ? v.volume : 1;
+            slider.value = muted ? '0' : String(vol);
+            muteBtn.innerHTML = volumeSVG(muted, vol);
+            muteBtn.setAttribute?.('aria-label', muted ? 'Unmute' : 'Mute');
+          };
+
+          const savePrefs = v => {
+            try {
+              localStorage.setItem(VOL_KEY, String(v.volume));
+              localStorage.setItem(MUTE_KEY, v.muted ? '1' : '0');
+            } catch (e) {}
+          };
+
+          muteBtn.addEventListener?.('click', e => {
+            e.stopPropagation?.();
+            const v = document.querySelector('video');
+            if (!v) return;
+            if (v.muted || v.volume === 0) {
+              v.muted = false;
+              if (v.volume === 0) v.volume = 0.5;
+            } else {
+              v.muted = true;
+            }
+            savePrefs(v);
+            syncUI(v);
+          });
+
+          slider.addEventListener?.('input', e => {
+            e.stopPropagation?.();
+            const v = document.querySelector('video');
+            if (!v) return;
+            const val = Math.min(1, Math.max(0, parseFloat(slider.value) || 0));
+            v.volume = val;
+            v.muted = val === 0;
+            savePrefs(v);
+            syncUI(v);
+          });
+
+          box._syncUI = syncUI;
+          box.appendChild?.(muteBtn);
+          box.appendChild?.(slider);
+        }
+
+        if (box.parentElement !== hostEl) {
+          const computedPos = typeof getComputedStyle === 'function'
+            ? getComputedStyle(hostEl)?.position
+            : hostEl.style?.position;
+          if (hostEl.style && computedPos === 'static') {
+            hostEl.style.position = 'relative';
+          }
+          hostEl.appendChild?.(box);
+        }
+
+        if (boundVideo !== video) {
+          boundVideo = video;
+          try {
+            const savedVol = parseFloat(localStorage.getItem(VOL_KEY));
+            if (isFinite(savedVol) && savedVol >= 0 && savedVol <= 1) video.volume = savedVol;
+            const savedMute = localStorage.getItem(MUTE_KEY);
+            if (savedMute === '1') video.muted = true;
+            else if (savedMute === '0') video.muted = false;
+          } catch (e) {}
+          video.addEventListener?.('volumechange', () => box._syncUI?.(video));
+        }
+        box._syncUI?.(video);
+      };
+
       const prune = () => {
         injectCSS();
         const pruneSel = isYT
@@ -273,6 +449,9 @@ enum LiteVideo {
           : '[data-test-selector="open-in-app-banner"], .extension-container';
         for (const el of document.querySelectorAll(pruneSel)) {
           el.remove();
+        }
+        if (isMobileYT) {
+          ensureMobileVolumeControl();
         }
         if (isTW) {
           // Cap live Twitch chat list to the newest 30 messages so emotes/DOM don't climb forever.
@@ -286,7 +465,7 @@ enum LiteVideo {
       } else {
         prune();
       }
-      setInterval(prune, 8000);
+      setInterval(prune, isMobileYT ? 2000 : 8000);
     })();
     """#
 

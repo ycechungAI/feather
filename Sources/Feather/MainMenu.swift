@@ -52,6 +52,7 @@ enum MainMenu {
             item("Picture in Picture", #selector(BrowserWindowController.togglePictureInPicture(_:)), "p", [.command, .option]),
             item("Download Video", #selector(BrowserWindowController.downloadVideo(_:)), "s", [.command, .option]),
             item("Load Subtitle File…", #selector(BrowserWindowController.loadSubtitleFile(_:)), "", []),
+            playbackSpeedMenuItem(),
             item("Mute Tab", #selector(BrowserWindowController.toggleMute(_:)), "m", [.command, .control]),
             item("Eco Memory Mode", #selector(AppDelegate.toggleEcoMemory(_:)), "e", [.command, .option]),
             item("Open Full Page (Bypass Eco)", #selector(BrowserWindowController.openFullPageBypassEco(_:))),
@@ -116,6 +117,19 @@ enum MainMenu {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
         item.keyEquivalentModifierMask = mods
         return item
+    }
+
+    private static func playbackSpeedMenuItem() -> NSMenuItem {
+        let sub = NSMenu(title: "Playback Speed")
+        for rate in BrowserWindowController.playbackSpeeds {
+            let label = rate == 1.0 ? "1× (Normal)" : "\(rate.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(rate))" : "\(rate)")×"
+            let entry = item(label, #selector(BrowserWindowController.setPlaybackSpeedFromMenu(_:)), "", [])
+            entry.tag = Int((rate * 100).rounded())
+            sub.addItem(entry)
+        }
+        let holder = NSMenuItem(title: "Playback Speed", action: nil, keyEquivalent: "")
+        holder.submenu = sub
+        return holder
     }
 }
 
